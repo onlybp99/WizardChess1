@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Wizard Chess (Web)</title>
+  <style>
+    body { font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; background: #f3f4f6; padding: 24px; color: #111827; }
+    .container { max-width: 980px; margin: 0 auto; display:flex; gap:20px; }
+    .board-wrap { background:#fff; padding:16px; border-radius:12px; box-shadow:0 6px 18px rgba(15,23,42,0.08); }
+    .board { width: 384px; height: 384px; display:grid; grid-template-rows: repeat(8, 1fr); border-radius:10px; overflow:hidden; border:4px solid #334155; }
+    .row { display:flex; }
+    .square { width:48px; height:48px; display:flex; align-items:center; justify-content:center; font-size:28px; user-select:none; cursor:pointer; }
+    .light { background:#fde68a; }
+    .dark { background:#92400e; color:white; }
+    .controls { margin-top:12px; display:flex; gap:8px; flex-wrap:wrap; }
+    button { padding:8px 12px; border-radius:8px; border:0; cursor:pointer; background:#e5e7eb; }
+    button.primary { background:#4f46e5; color:white; }
+    .panel { width: 300px; background:white; padding:12px; border-radius:12px; box-shadow:0 6px 18px rgba(15,23,42,0.06); }
+    .moves { height:260px; overflow:auto; background:#f8fafc; padding:8px; border-radius:8px; }
+    .status { margin-top:8px; font-weight:600; }
+    .legend { margin-top:8px; font-size:13px; color:#475569; }
+    .highlight { box-shadow: inset 0 0 0 3px rgba(253,224,71,0.9); }
+    .lastmove { box-shadow: inset 0 0 0 3px rgba(99,102,241,0.9); }
+    .piece { transition: transform .18s ease; }
+    .piece:hover { transform:translateY(-6px) scale(1.05); }
+    @keyframes wobble { 0%{transform:rotate(0) scale(1);}25%{transform:rotate(-8deg) scale(1.06);}50%{transform:rotate(8deg) scale(0.96);}75%{transform:rotate(-6deg) scale(1.02);}100%{transform:rotate(0) scale(1);} }
+    .capture-anim { animation: wobble .55s ease; }
+    .topbar { margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <h1>Wizard Chess — Web</h1>
+    <div><a href="#" id="github-link" target="_blank" rel="noopener">Host on GitHub Pages →</a></div>
+  </div>
+  <div class="container">
+    <div class="board-wrap">
+      <div id="board" class="board" aria-label="Chessboard"></div>
+      <div class="controls">
+        <button id="newBtn" class="primary">New Game</button>
+        <button id="flipBtn">Flip</button>
+        <button id="undoBtn">Undo</button>
+        <button id="aiBtn">Vs AI: Off</button>
+        <button id="coordsBtn">Hide Coords</button>
+      </div>
+      <div class="legend">Click a piece to select it, then click a highlighted square to move. The AI is simple and prefers captures.</div>
+    </div>
+    <div class="panel">
+      <div class="status" id="status">White to move</div>
+      <div style="margin-top:10px;font-size:13px;color:#475569;">Moves</div>
+      <div class="moves" id="moves"></div>
+      <div style="margin-top:8px;font-size:13px;color:#475569;">Options</div>
+      <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;">
+        <label><input type="checkbox" id="toggleAI" /> Play vs AI</label>
+        <label><input type="checkbox" id="toggleCoords" checked /> Show coords</label>
+      </div>
+      <div style="margin-top:8px;font-size:12px;color:#64748b;">Tip: To host this page for free, upload the included index.html to a GitHub repository and enable GitHub Pages (or use Netlify/Vercel).</div>
+    </div>
+  </div>
+
+  <!-- Libraries from CDN -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chess.js@1.0.0-beta.1/dist/chess.min.js"></script>
+  <script src="https://unpkg.com/babel-standalone@6/babel.min.js"></script>
+
+  <!-- App code (JSX via Babel) -->
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+    const pieceSprites = { p:'♟', r:'♜', n:'♞', b:'♝', q:'♛', k:'♚', P:'♙', R:'♖', N:'♘', B:'♗', Q:'♕', K:'♔' };
+
+    function WizardChess() {
+      const gameRef = useRef(new window.Chess());
+      const [fen, setFen] = useState(gameRef.current.fen());
+      const [selected, setSelected] = useState(null);
+      const [legalMoves, setLegalMoves] = useState([]);
+      const [moveHistory, setMoveHistory] = useState([]);
+      const [orientation, setOrientation] = useState('white');
+      const [showCoords, setShowCoords] = useState(true);
+      const [vsAI, setVsAI] = useState(false);
+      const [aiThinking, setAiThinking] = useState(false);
+      const [isAnimatingCapture, setIsAnimatingCapture] = useState(false);
+      const [lastMove, setLastMove] = useState(null);
+
+      useEffect(()=>{ renderBoard(); updateStatus(); }, [fen, selected, legalMoves, orientation, showCoords, lastMove]);
+
+      function updateStatus(){
+        const stat = gameRef.current.in_checkmate() ? `Checkmate — ${gameRef.current.turn()==='w'?'Black':'White'} wins`
+          : gameRef.current.in_draw() ? 'Draw'
+          : gameRef.current.in_check() ? `${gameRef.current.turn()==='w'?'White':'Black'} in check`
+          : `${gameRef.current.turn()==='w'?'White':'Black'} to move`;
+        document.getElementById('status').innerText = stat;
+        const movesEl = document.getElementById('moves');
+        movesEl.innerHTML = '';
+        const history = gameRef.current.history();
+        if(history.length===0) movesEl.innerHTML = '<div style="color:#94a3b8;font-style:italic">No moves yet</div>';
+        else {
+          const ol = document.createElement('ol');
+          ol.style.paddingLeft = '16px';
+          history.forEach((m,i)=>{
+            const li = document.createElement('li');
+            li.style.marginBottom='6px';
+            li.textContent = `${i+1}. ${m}`;
+            ol.appendChild(li);
+          });
+          movesEl.appendChild(ol);
+        }
+      }
+
+      function idxToSquare(r,c){
+        const file = 'abcdefgh'[c];
+        const rank = 8 - r;
+        return `${file}${rank}`;
+      }
+
+      function onSquareClick(r,c){
+        if(aiThinking) return;
+        const square = idxToSquare(r,c);
+        const piece = gameRef.current.get(square);
+        if(!selected){
+          if(piece && piece.color === gameRef.current.turn()){
+            setSelected(square);
+            const moves = gameRef.current.moves({ square, verbose:true });
+            setLegalMoves(moves.map(m=>m.to));
+          }
+          return;
+        }
+        if(selected === square){ setSelected(null); setLegalMoves([]); return; }
+        const moveObj = { from:selected, to:square, promotion:'q' };
+        const result = gameRef.current.move(moveObj);
+        if(result){
+          if(result.captured){ setIsAnimatingCapture(true); setTimeout(()=>setIsAnimatingCapture(false),700); }
+          setFen(gameRef.current.fen());
+          setMoveHistory(gameRef.current.history({verbose:true}));
+          setLastMove({ from: result.from, to: result.to });
+          setSelected(null); setLegalMoves([]);
+          if(vsAI && !gameRef.current.game_over()){
+            setAiThinking(true);
+            setTimeout(()=>{ doAIMove(); setAiThinking(false); }, 450);
+          }
+        } else {
+          if(piece && piece.color === gameRef.current.turn()){
+            setSelected(square);
+            const moves = gameRef.current.moves({ square, verbose:true });
+            setLegalMoves(moves.map(m=>m.to));
+          }
+        }
+      }
+
+      function doAIMove(){
+        const moves = gameRef.current.moves({ verbose:true });
+        if(!moves.length) return;
+        const captures = moves.filter(m=>m.captured);
+        const choice = captures.length ? captures[Math.floor(Math.random()*captures.length)] : moves[Math.floor(Math.random()*moves.length)];
+        const result = gameRef.current.move({ from:choice.from, to:choice.to, promotion:'q' });
+        if(result){
+          if(result.captured){ setIsAnimatingCapture(true); setTimeout(()=>setIsAnimatingCapture(false),700); }
+          setFen(gameRef.current.fen());
+          setMoveHistory(gameRef.current.history({verbose:true}));
+          setLastMove({ from: result.from, to: result.to });
+        }
+      }
+
+      function resetGame(){ gameRef.current.reset(); setFen(gameRef.current.fen()); setMoveHistory([]); setSelected(null); setLegalMoves([]); setLastMove(null); }
+      function undo(){ gameRef.current.undo(); gameRef.current.undo(); setFen(gameRef.current.fen()); setMoveHistory(gameRef.current.history({verbose:true})); setSelected(null); setLegalMoves([]); }
+
+      function isLight(r,c){ return (r+c)%2===0; }
+
+      function renderBoard(){
+        const boardEl = document.getElementById('board');
+        if(!boardEl) return;
+        boardEl.innerHTML='';
+        const rows = Array.from({length:8},(_,i)=>i);
+        const rIter = orientation === 'white' ? rows : rows.slice().reverse();
+        const cIter = orientation === 'white' ? rows : rows.slice().reverse();
+        for(const r of rIter){
+          for(const c of cIter){
+            const square = idxToSquare(r,c);
+            const piece = gameRef.current.get(square);
+            const div = document.createElement('div');
+            div.className = 'square ' + (isLight(r,c)?'light':'dark');
+            // highlights
+            if(legalMoves.includes(square)) div.classList.add('highlight');
+            if(lastMove && (lastMove.from===square || lastMove.to===square)) div.classList.add('lastmove');
+            div.onclick = ()=>onSquareClick(r,c);
+            if(showCoords && (c===0 || r===7)){
+              const coord = document.createElement('div');
+              coord.style.position='absolute'; coord.style.fontSize='10px'; coord.style.opacity='0.7';
+              coord.style.left = '4px'; coord.style.top = '4px'; coord.style.pointerEvents='none';
+              coord.style.color = isLight(r,c)?'#92400e':'#fde68a';
+              coord.innerText = (c===0? (8-r) : '') + '';
+              div.appendChild(coord);
+            }
+            if(piece){
+              const p = document.createElement('div');
+              const key = piece.color==='w' ? piece.type.toUpperCase() : piece.type;
+              p.className = 'piece' + (isAnimatingCapture && piece.color !== gameRef.current.turn() ? ' capture-anim' : '');
+              p.innerText = pieceSprites[key];
+              div.appendChild(p);
+            }
+            boardEl.appendChild(div);
+          }
+        }
+      }
+
+      return {
+        resetGame, undo, setOrientation, setShowCoords, setVsAI, setFen, doAIMove,
+        setters: { setOrientation, setShowCoords, setVsAI, setSelected, setLegalMoves, setFen },
+        state: { vsAI, orientation, showCoords, aiThinking }
+      };
+    }
+
+    const app = WizardChess();
+    // Wire up buttons
+    document.getElementById('newBtn').onclick = ()=>app.resetGame();
+    document.getElementById('flipBtn').onclick = ()=>{ app.setters.setOrientation(prev=> prev==='white'?'black':'white'); app.setFen(app.state.fen); };
+    document.getElementById('undoBtn').onclick = ()=>app.undo();
+    document.getElementById('aiBtn').onclick = ()=>{
+      app.setters.setVsAI(prev=>{ const nv = !prev; document.getElementById('aiBtn').innerText = nv ? 'Vs AI: On' : 'Vs AI: Off'; return nv; });
+    };
+    document.getElementById('coordsBtn').onclick = ()=>{
+      app.setters.setShowCoords(prev=>{ const nv=!prev; document.getElementById('coordsBtn').innerText = nv ? 'Hide Coords' : 'Show Coords'; document.getElementById('toggleCoords').checked = nv; return nv; });
+    };
+    document.getElementById('toggleAI').onchange = (e)=>{ document.getElementById('aiBtn').innerText = e.target.checked ? 'Vs AI: On' : 'Vs AI: Off'; app.setters.setVsAI(e.target.checked); };
+    document.getElementById('toggleCoords').onchange = (e)=>{ document.getElementById('coordsBtn').innerText = e.target.checked ? 'Hide Coords' : 'Show Coords'; app.setters.setShowCoords(e.target.checked); };
+
+    // initial render
+    setTimeout(()=>{ const evt = new Event('resize'); window.dispatchEvent(evt); }, 120);
+
+  </script>
+</body>
+</html>
